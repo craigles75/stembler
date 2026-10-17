@@ -1,0 +1,6 @@
+# Changelog
+
+## 2026-10-17
+
+- Upgrade yt-dlp 2026.3.17 -> 2026.8.19 to fix "YT-DLP download error" failures on Spotify downloads
+- Raise the yt-dlp floor in `pyproject.toml` to `>=2026.8.19`

@@ -22,7 +22,7 @@ dependencies = [
     # Pinned ahead of spotdl's floor: YouTube changes its player frequently and
     # an outdated yt-dlp causes "YT-DLP download error" failures. Keep this
     # current (spotdl allows <2027).
-    "yt-dlp>=2026.3.17",
+    "yt-dlp>=2026.8.19",
 ]
 
 [project.optional-dependencies]
