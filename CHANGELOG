@@ -4,6 +4,7 @@
 
 - Upgrade the torch stack: torch 2.8.0 -> 2.15.0 (2.2.2 on Intel macOS, the last torch built for it), demucs 4.0.1 -> 4.1.0, and drop the direct torchaudio dependency. demucs 4.0.1 cannot save audio with torchaudio >= 2.9, so the Dependabot torch bump (#5) breaks every separation on its own; demucs 4.1.0 no longer needs torchaudio
 - Upgrade spotdl 4.4.3 -> 4.6.0 (fastapi 0.165.1, starlette 1.10.0, anyio 4.14.2) and yt-dlp 2026.8.19 -> 2026.11.23. This replaces the Dependabot anyio bump (#2), which only resolved by downgrading fastapi
+- Bump requests, idna and pygments to clear their advisories; `pip-audit` now reports none (was 46)
 - spotdl 4.6 defaults to an unofficial Spotify client that ignores the configured credentials; `SpotifyHandler` now passes `use_official_api=True` so the official Web API and your own credentials are still used
 - Bump certifi 2025.10.5 -> 2026.10.18, filelock 3.20.0 -> 4.3.0, fsspec 2025.9.0 -> 2026.6.0, msgpack 1.1.2 -> 1.2.3, setuptools 80.9.0 -> 84.1.0, soupsieve 2.8 -> 4.0, urllib3 2.5.0 -> 2.8.0 (Dependabot security updates #3, #4, #6, #8, #9, #10, #11)
 - Bump black 25.9.0 -> 26.10.1 (#7) and reformat two files for its 2026 style

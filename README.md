@@ -223,7 +223,7 @@ uv run pytest --cov=src/music_stem_separator --cov-report=html
 - `spotdl` - Spotify track downloading
 - `yt-dlp` - Media downloader used by spotdl (kept current for YouTube changes)
 - `click` - Command-line interface framework
-- `torch` & `torchaudio` - PyTorch for ML models
+- `torch` - PyTorch for ML models
 - `numpy` & `scipy` - Numerical computing
 - `soundfile` - Audio file I/O
 - `requests` - Direct audio URL downloads
