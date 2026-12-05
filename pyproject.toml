@@ -8,12 +8,18 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "demucs>=4.0.0",
+    # 4.1.0 no longer needs torchaudio for inference; 4.0.1 cannot save audio
+    # with torchaudio >= 2.9 (it requires torchcodec there).
+    "demucs>=4.1.0",
     "librosa>=0.10.0",
-    "spotdl>=4.0.0",
+    # 4.6.0 added use_official_api, which SpotifyHandler passes.
+    "spotdl>=4.6.0",
     "click>=8.0.0",
-    "torch>=2.0.0",
-    "torchaudio>=2.0.0",
+    # torch < 2.13 has known advisories. Demucs caps torch below 2.3 on Intel
+    # macOS (the last torch built for it), so that platform gets its own range;
+    # without the split uv picks the old torch for every platform.
+    "torch>=2.13.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "torch>=2.1,<2.3; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "numpy>=1.24.0",
     "scipy>=1.10.0",
     "soundfile>=0.12.0",
@@ -22,7 +28,7 @@ dependencies = [
     # Pinned ahead of spotdl's floor: YouTube changes its player frequently and
     # an outdated yt-dlp causes "YT-DLP download error" failures. Keep this
     # current (spotdl allows <2027).
-    "yt-dlp>=2026.8.19",
+    "yt-dlp>=2026.11.23",
 ]
 
 [project.optional-dependencies]
@@ -47,6 +53,9 @@ markers = [
 filterwarnings = [
     # audioread (pulled in by librosa) imports stdlib modules deprecated in 3.12.
     "ignore::DeprecationWarning:audioread.*",
+    # spotdl's bundled web UI (unused here) and the FastAPI it imports.
+    "ignore::DeprecationWarning:spotdl.web.*",
+    "ignore::DeprecationWarning:fastapi.*",
 ]
 
 [build-system]
