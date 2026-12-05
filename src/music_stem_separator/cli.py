@@ -17,7 +17,6 @@ from .separator import StemSeparator
 from .stem_processor import StemProcessor
 from .output_manager import OutputManager
 
-
 _LOG_HANDLER_NAME = "stem-separator-console"
 
 

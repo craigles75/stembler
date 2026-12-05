@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 (dependency updates)
+
+- Bump certifi 2025.10.5 -> 2026.10.18, filelock 3.20.0 -> 4.3.0, fsspec 2025.9.0 -> 2026.6.0, msgpack 1.1.2 -> 1.2.3, setuptools 80.9.0 -> 84.1.0, soupsieve 2.8 -> 4.0, urllib3 2.5.0 -> 2.8.0 (Dependabot security updates #3, #4, #6, #8, #9, #10, #11)
+- Bump black 25.9.0 -> 26.10.1 (#7) and reformat two files for its 2026 style
+
 ## 2026-12-05
 
 Code review fixes (critical, high and medium findings).
