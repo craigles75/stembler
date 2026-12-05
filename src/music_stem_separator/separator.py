@@ -1,14 +1,21 @@
 """Core audio stem separation module using Demucs."""
 
 import logging
+import os
+import re
+import subprocess
+import sys
+import threading
+from collections import deque
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Deque, Dict, List, Optional, Tuple, Union
 
 try:
     import torch
 except ImportError as e:
     raise ImportError(f"Required dependencies not installed: {e}")
 
+from .constants import SUPPORTED_AUDIO_FORMATS
 
 logger = logging.getLogger(__name__)
 
@@ -16,34 +23,67 @@ logger = logging.getLogger(__name__)
 class StemSeparator:
     """Core class for separating audio into stems using Demucs."""
 
-    SUPPORTED_FORMATS = [".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg"]
+    SUPPORTED_FORMATS = list(SUPPORTED_AUDIO_FORMATS)
     STEM_NAMES = ["drums", "bass", "vocals", "other"]
+    # Pretrained models shipped with Demucs 4.
+    AVAILABLE_MODELS = (
+        "htdemucs",
+        "htdemucs_ft",
+        "htdemucs_6s",
+        "hdemucs_mmi",
+        "mdx",
+        "mdx_extra",
+        "mdx_q",
+        "mdx_extra_q",
+    )
+    DEVICES = ("cpu", "cuda", "mps")
     # Default ceiling for a single Demucs run. Generous enough for CPU runs of a
     # full song, but bounded so a hung subprocess can't block forever.
     DEFAULT_TIMEOUT_SECONDS = 1800
+    # How much of Demucs' stderr to keep for error reporting.
+    _STDERR_TAIL_CHUNKS = 64
+    _ERROR_TAIL_LINES = 15
 
     def __init__(
         self,
         model_name: str = "htdemucs",
         device: Optional[str] = None,
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
+        show_progress: bool = False,
     ):
         """
         Initialize the stem separator.
 
         Args:
             model_name: Demucs model to use (default: htdemucs)
-            device: Device to run on ('cpu', 'cuda', or None for auto-detect)
+            device: Device to run on ('cpu', 'cuda', 'mps'), or None to
+                auto-detect
             timeout: Max seconds to allow the Demucs subprocess to run
+            show_progress: Forward Demucs' progress bar to the terminal
         """
         self.model_name = model_name
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device or self.detect_device()
         self.timeout = timeout
+        self.show_progress = show_progress
         self.supported_formats = self.SUPPORTED_FORMATS
 
         logger.info(
             f"Initialized StemSeparator with model: {model_name}, device: {self.device}"
         )
+
+    @staticmethod
+    def detect_device() -> str:
+        """
+        Pick the fastest available device.
+
+        Returns:
+            'cuda' if available, else 'mps' (Apple Silicon GPU), else 'cpu'
+        """
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():
+            return "mps"
+        return "cpu"
 
     def is_supported_format(self, file_path: Union[str, Path]) -> bool:
         """
@@ -57,6 +97,105 @@ class StemSeparator:
         """
         file_ext = Path(file_path).suffix.lower()
         return file_ext in self.supported_formats
+
+    def _build_command(self, audio_file: Path, output_dir: Path) -> List[str]:
+        """
+        Build the Demucs command line.
+
+        Args:
+            audio_file: Input audio file
+            output_dir: Directory Demucs should write stems under
+
+        Returns:
+            Command as an argument list
+        """
+        return [
+            sys.executable,
+            "-m",
+            "demucs.separate",
+            "--name",
+            self.model_name,
+            "--device",
+            self.device,
+            "--out",
+            str(output_dir),
+            str(audio_file),
+        ]
+
+    def _run_demucs(self, cmd: List[str]) -> Tuple[int, str]:
+        """
+        Run Demucs, optionally showing its progress, with a timeout.
+
+        Demucs reports progress and errors on stderr. It is read as it is
+        produced so the progress bar can be shown live; the tail is kept so a
+        failure can be reported.
+
+        Args:
+            cmd: Command to run
+
+        Returns:
+            Tuple of (exit code, tail of stderr)
+
+        Raises:
+            RuntimeError: if the run exceeds the timeout
+        """
+        tail: Deque[str] = deque(maxlen=self._STDERR_TAIL_CHUNKS)
+        # Library UserWarnings (e.g. torchaudio API notices) would otherwise be
+        # printed in the middle of the progress bar. Respect an explicit
+        # PYTHONWARNINGS if the user has set one.
+        env = {"PYTHONWARNINGS": "ignore::UserWarning", **os.environ}
+        process = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env
+        )
+
+        def pump_stderr() -> None:
+            for chunk in iter(lambda: process.stderr.read1(4096), b""):
+                text = chunk.decode("utf-8", errors="replace")
+                tail.append(text)
+                if self.show_progress:
+                    sys.stderr.write(text)
+                    sys.stderr.flush()
+
+        reader = threading.Thread(target=pump_stderr, daemon=True)
+        reader.start()
+
+        try:
+            process.wait(timeout=self.timeout)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            process.wait()
+            raise RuntimeError(
+                f"Demucs separation timed out after {self.timeout}s"
+            ) from exc
+        except BaseException:
+            # e.g. Ctrl-C: don't leave Demucs running in the background.
+            process.kill()
+            process.wait()
+            raise
+        finally:
+            reader.join(timeout=5)
+            process.stderr.close()
+
+        return process.returncode, "".join(tail)
+
+    @classmethod
+    def _summarise_stderr(cls, stderr: str) -> str:
+        """
+        Reduce Demucs' stderr to the lines that explain a failure.
+
+        Args:
+            stderr: Raw stderr text (progress bars and all)
+
+        Returns:
+            The last few non-progress lines
+        """
+        lines = [
+            line.strip()
+            for line in re.split(r"[\r\n]+", stderr)
+            # tqdm progress bars look like " 50%|#####     | 87/175 [...]"
+            if line.strip() and not re.match(r"^\s*\d+%\|", line)
+        ]
+        return "\n".join(lines[-cls._ERROR_TAIL_LINES :])
 
     def separate_stems(
         self, audio_file: Union[str, Path], output_dir: Union[str, Path]
@@ -87,34 +226,13 @@ class StemSeparator:
             logger.info(f"Separating stems for: {audio_file}")
             logger.info(f"Using model: {self.model_name}, device: {self.device}")
 
-            # Use Demucs for separation (using CLI-style approach)
-            import subprocess
-            import sys
+            returncode, stderr = self._run_demucs(
+                self._build_command(audio_file, output_dir)
+            )
 
-            cmd = [
-                sys.executable,
-                "-m",
-                "demucs.separate",
-                "--name",
-                self.model_name,
-                "--device",
-                self.device,
-                "--out",
-                str(output_dir),
-                str(audio_file),
-            ]
-
-            try:
-                result = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=self.timeout
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise RuntimeError(
-                    f"Demucs separation timed out after {self.timeout}s"
-                ) from exc
-
-            if result.returncode != 0:
-                raise RuntimeError(f"Demucs separation failed: {result.stderr}")
+            if returncode != 0:
+                detail = self._summarise_stderr(stderr) or f"exit code {returncode}"
+                raise RuntimeError(f"Demucs separation failed: {detail}")
 
             # Discover the stems Demucs actually produced (count/names vary by
             # model, e.g. htdemucs_6s adds piano/guitar) and confirm they exist.
@@ -211,15 +329,4 @@ class StemSeparator:
         Returns:
             List of available model names
         """
-        try:
-            # Common Demucs models
-            return [
-                "htdemucs",
-                "htdemucs_ft",
-                "htdemucs_6s",
-                "hdemucs_mmi",
-                "mdx_extra",
-            ]
-        except Exception as e:
-            logger.warning(f"Could not retrieve model list: {e}")
-            return ["htdemucs"]  # Default fallback
+        return list(self.AVAILABLE_MODELS)

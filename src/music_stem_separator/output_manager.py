@@ -2,9 +2,11 @@
 
 import json
 import logging
+import math
+import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -102,33 +104,41 @@ class OutputManager:
 
             stems_dir = structure["stems_dir"]
             organized_files = {}
+            failed = {}
 
-            # Move/copy each stem file
             for stem_name, source_path in stem_files.items():
                 source_path = Path(source_path)
 
                 if not source_path.exists():
                     logger.warning(f"Source stem file not found: {source_path}")
+                    failed[stem_name] = "source file not found"
                     continue
 
-                # Generate target filename
                 target_filename = f"{structure['track_name']}_{stem_name}.wav"
                 target_path = stems_dir / target_filename
 
-                # Copy/move file
                 try:
-                    # Use copy for safety (can change to move if needed)
-                    import shutil
-
                     shutil.copy2(source_path, target_path)
                     organized_files[stem_name] = target_path
                     logger.debug(
                         f"Organized {stem_name}: {source_path} -> {target_path}"
                     )
-
                 except Exception as e:
                     logger.error(f"Failed to organize {stem_name} file: {e}")
-                    continue
+                    failed[stem_name] = str(e)
+
+            # An incomplete (or empty) set of stems is a failure: reporting
+            # success here would tell the user the run worked when it did not.
+            if failed or not organized_files:
+                detail = "; ".join(f"{name}: {why}" for name, why in failed.items())
+                return {
+                    "success": False,
+                    "error": f"Could not organize stems ({detail or 'no stems'})",
+                    "organized_files": organized_files,
+                    "output_structure": structure,
+                }
+
+            self._remove_stale_stems(structure, organized_files)
 
             return {
                 "success": True,
@@ -140,11 +150,41 @@ class OutputManager:
             logger.error(f"Failed to organize stem files for {track_name}: {e}")
             return {"success": False, "error": str(e)}
 
+    def _remove_stale_stems(
+        self, structure: Dict, organized_files: Dict[str, Path]
+    ) -> None:
+        """
+        Remove this track's stems left over from an earlier run.
+
+        A previous run with a different model can leave extra stems behind
+        (e.g. guitar/piano from htdemucs_6s). Only files named
+        "<track>_<stem>.wav" in the track's own stems directory are touched.
+
+        Args:
+            structure: Output structure from create_output_structure
+            organized_files: Stems written by the current run
+        """
+        # Without per-track directories, stems of different tracks share one
+        # folder and "<track>_" prefixes can overlap, so leave it alone.
+        if not self.create_subdirs:
+            return
+
+        current = set(organized_files.values())
+        for existing in structure["stems_dir"].glob(f"{structure['track_name']}_*.wav"):
+            if existing in current:
+                continue
+            try:
+                existing.unlink()
+                logger.info(f"Removed stale stem from a previous run: {existing}")
+            except OSError as e:
+                logger.warning(f"Could not remove stale stem {existing}: {e}")
+
     def generate_metadata(
         self,
         track_name: str,
         separation_result: Dict,
         processing_results: Optional[Dict] = None,
+        source_info: Optional[Dict] = None,
     ) -> Dict:
         """
         Generate metadata for the separation session.
@@ -153,19 +193,32 @@ class OutputManager:
             track_name: Name of the track
             separation_result: Results from stem separation
             processing_results: Results from audio processing
+            source_info: Input-processing result describing where the audio
+                came from ("source", "input_type", and for Spotify the track
+                ID and what was matched). Without it, the separated audio
+                file path is recorded as the source.
 
         Returns:
             Metadata dictionary
         """
+        source_info = source_info or {}
         metadata = {
             "track_name": track_name,
             "timestamp": datetime.now().isoformat(),
-            "source_file": separation_result.get("audio_file"),
+            # The original path or URL, not the temporary download.
+            "source": source_info.get("source") or separation_result.get("audio_file"),
+            "input_type": source_info.get("input_type"),
             "model_used": separation_result.get("model_used"),
             "device_used": separation_result.get("device_used"),
             "separation_success": separation_result.get("success", False),
             "stems": {},
         }
+
+        if source_info.get("track_id"):
+            metadata["spotify_track_id"] = source_info["track_id"]
+        for key in ("matched_title", "matched_source"):
+            if source_info.get(key):
+                metadata[key] = source_info[key]
 
         # Add stem information
         if "stems" in separation_result:
@@ -186,9 +239,12 @@ class OutputManager:
                 metadata["stems"][stem_name] = stem_info
 
         # Add processing information
+        metadata["processing_applied"] = bool(
+            processing_results and processing_results.get("success", False)
+        )
         if processing_results:
-            metadata["processing_applied"] = processing_results.get("success", False)
             metadata["processing_settings"] = processing_results.get("settings", {})
+            metadata["processing_gain"] = processing_results.get("gain_applied")
 
         return metadata
 
@@ -209,8 +265,16 @@ class OutputManager:
 
             metadata_file = output_dir / "metadata.json"
 
+            # allow_nan=False keeps the file strict JSON; non-finite numbers
+            # have already been replaced with null by _json_safe.
             with open(metadata_file, "w") as f:
-                json.dump(metadata, f, indent=2, default=str)
+                json.dump(
+                    self._json_safe(metadata),
+                    f,
+                    indent=2,
+                    default=str,
+                    allow_nan=False,
+                )
 
             logger.info(f"Saved metadata: {metadata_file}")
 
@@ -220,12 +284,36 @@ class OutputManager:
             logger.error(f"Failed to save metadata: {e}")
             return {"success": False, "error": str(e)}
 
+    @classmethod
+    def _json_safe(cls, value: Any) -> Any:
+        """
+        Make a value safe for strict JSON.
+
+        Args:
+            value: Any metadata value (possibly nested)
+
+        Returns:
+            The value with numpy scalars converted to Python numbers and
+            NaN/Infinity replaced by None
+        """
+        if isinstance(value, dict):
+            return {key: cls._json_safe(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._json_safe(item) for item in value]
+        # numpy scalars (e.g. float32) expose .item() to get the Python value
+        if hasattr(value, "item") and hasattr(value, "dtype"):
+            value = value.item()
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        return value
+
     def create_summary_report(
         self,
         track_name: str,
         separation_result: Dict,
         processing_results: Optional[Dict],
         output_paths: Dict,
+        source_info: Optional[Dict] = None,
     ) -> str:
         """
         Create a human-readable summary report.
@@ -235,10 +323,15 @@ class OutputManager:
             separation_result: Results from separation
             processing_results: Results from processing
             output_paths: Output directory paths
+            source_info: Input-processing result; its "source" (original path
+                or URL) is shown instead of the temporary audio file
 
         Returns:
             Summary report as string
         """
+        source = (source_info or {}).get("source") or separation_result.get(
+            "audio_file", "Unknown"
+        )
         report_lines = [
             "=" * 60,
             "MUSIC STEM SEPARATION REPORT",
@@ -247,7 +340,7 @@ class OutputManager:
             f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "",
             "SEPARATION DETAILS:",
-            f"  Source File: {separation_result.get('audio_file', 'Unknown')}",
+            f"  Source: {source}",
             f"  Model Used: {separation_result.get('model_used', 'Unknown')}",
             f"  Device: {separation_result.get('device_used', 'Unknown')}",
             f"  Success: {'Yes' if separation_result.get('success') else 'No'}",

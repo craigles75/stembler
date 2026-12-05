@@ -11,7 +11,7 @@ AI-powered music stem separation tool that extracts drums, bass, vocals, and oth
 - **🎯 Stem Separation**: Extract drums, bass, vocals, and other instruments (6-stem models such as `htdemucs_6s` are supported too)
 - **📱 Flexible Input**: Process local audio files, Spotify tracks, or direct audio URLs
 - **🤖 Multiple AI Models**: Support for various Demucs models for optimal results
-- **🎛️ Audio Enhancement**: Optional post-processing for improved quality (bass/drums are left unbrightened)
+- **🎛️ Audio Enhancement**: Optional (`--enhance`) gentle high-frequency lift for vocals/other; off by default so stems are saved exactly as separated
 - **📁 Smart Output Organization**: Automatically organizes stems with metadata
 - **⚡ High Performance**: GPU acceleration support for faster processing
 - **🔧 CLI Interface**: Simple command-line usage for automation and scripting
@@ -73,8 +73,11 @@ uv run stem-separator "https://example.com/audio.mp3"
 # Use a specific model with custom output directory
 uv run stem-separator song.mp3 --model htdemucs_ft --output ./my_stems
 
-# Disable audio enhancement for faster processing
-uv run stem-separator song.mp3 --no-enhance
+# Brighten vocals/other with a gentle high-frequency boost (off by default)
+uv run stem-separator song.mp3 --enhance
+
+# Force a device (default: auto-detect cuda, then Apple Silicon mps, then cpu)
+uv run stem-separator song.mp3 --device cpu
 
 # Cap the separation step at 10 minutes
 uv run stem-separator song.mp3 --timeout 600
@@ -100,10 +103,15 @@ Arguments:
 
 Options:
   -o, --output TEXT     Output directory (default: ./output)
-  -m, --model TEXT      Demucs model to use (default: htdemucs)
-  -d, --device TEXT     Device to use (cpu, cuda, or auto-detect)
-  --no-enhance          Disable audio enhancement processing
-  --timeout INTEGER     Max seconds for the separation step (default: 1800)
+  -m, --model [htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q]
+                        Demucs model to use (default: htdemucs)
+  -d, --device [cpu|cuda|mps]
+                        Device to run on (default: auto-detect, preferring
+                        cuda, then mps, then cpu)
+  --enhance / --no-enhance
+                        Brighten vocals and other stems with a gentle
+                        high-frequency boost (default: off)
+  --timeout INTEGER     Max seconds for the separation step, >= 1 (default: 1800)
   -v, --verbose         Enable verbose output
   --version             Show version and exit
   --help                Show help message
@@ -124,7 +132,8 @@ Options:
 - `htdemucs_ft` - Fine-tuned version for better quality (4 stems)
 - `htdemucs_6s` - 6-stem model (adds piano and guitar)
 - `hdemucs_mmi` - Hybrid Demucs trained on the MMI dataset
-- `mdx_extra` - Alternative model with different characteristics
+- `mdx`, `mdx_extra` - Alternative models with different characteristics
+- `mdx_q`, `mdx_extra_q` - Quantized (smaller) versions of the MDX models
 
 ### Output Structure
 
@@ -191,7 +200,9 @@ stembler/
 
 ## 🧪 Testing
 
-The project uses pytest for testing (currently ~65% coverage):
+The project uses pytest for testing (currently ~87% coverage). The default run
+replaces only the Demucs model itself; `uv run pytest -m integration` runs the
+real model end-to-end (slow, needs the model weights):
 
 ```bash
 # Run all tests
@@ -235,9 +246,9 @@ uv run pytest --cov=src/music_stem_separator --cov-report=html
 ## ⚡ Performance
 
 - **Processing Time**: 1-3 minutes per song (depending on model and hardware)
-- **GPU Acceleration**: Significantly faster with CUDA-compatible GPU
+- **GPU Acceleration**: Uses CUDA or Apple Silicon (MPS) automatically when available
 - **Memory Usage**: ~2-4GB RAM for typical songs
-- **Output Quality**: High-fidelity 32-bit float WAV files
+- **Output Quality**: Stereo WAV stems at 44.1 kHz (16-bit as separated; 32-bit float with `--enhance`). Stems keep their relative levels
 
 ## 🤝 Contributing
 

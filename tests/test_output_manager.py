@@ -89,7 +89,7 @@ class TestOutputManager:
         )
 
         assert metadata["track_name"] == "test_song"
-        assert metadata["source_file"] == "/tmp/input.mp3"
+        assert metadata["source"] == "/tmp/input.mp3"
         assert metadata["model_used"] == "htdemucs"
         assert "timestamp" in metadata
         assert "stems" in metadata
@@ -231,3 +231,181 @@ class TestOutputManager:
             assert size_info["total_size_bytes"] == len(test_content)
             assert size_info["total_size_mb"] > 0
             assert len(size_info["file_sizes"]) == 1
+
+
+class TestOrganizeStemFiles:
+    """Copying stems into the output structure."""
+
+    def _stems(self, directory, names):
+        stem_files = {}
+        for name in names:
+            path = Path(directory) / f"{name}.wav"
+            path.write_bytes(b"RIFF" + name.encode())
+            stem_files[name] = str(path)
+        return stem_files
+
+    def test_organize_fails_when_no_stems_copied(self, tmp_path):
+        """Regression: success was reported with zero stems organised."""
+        manager = OutputManager(tmp_path / "out")
+
+        result = manager.organize_stem_files(
+            {"drums": str(tmp_path / "missing.wav")}, "song"
+        )
+
+        assert result["success"] is False
+        assert "drums" in result["error"]
+
+    def test_organize_fails_when_some_stems_missing(self, tmp_path):
+        """An incomplete set of stems is a failure, not a silent partial."""
+        manager = OutputManager(tmp_path / "out")
+        stem_files = self._stems(tmp_path, ["drums"])
+        stem_files["vocals"] = str(tmp_path / "missing.wav")
+
+        result = manager.organize_stem_files(stem_files, "song")
+
+        assert result["success"] is False
+        assert "vocals" in result["error"]
+        assert "drums" not in result["error"]
+
+    def test_organize_removes_stale_stems_from_previous_run(self, tmp_path):
+        """Re-running with a model that makes fewer stems must not leave the
+        old run's extra stems (e.g. guitar/piano from htdemucs_6s) behind."""
+        manager = OutputManager(tmp_path / "out")
+        src = tmp_path / "src"
+        src.mkdir()
+
+        first = manager.organize_stem_files(
+            self._stems(src, ["drums", "vocals", "guitar", "piano"]), "song"
+        )
+        assert first["success"] is True
+        stems_dir = first["output_structure"]["stems_dir"]
+        unrelated = stems_dir / "my_own_notes.wav"
+        unrelated.write_bytes(b"keep me")
+
+        second = manager.organize_stem_files(
+            self._stems(src, ["drums", "vocals"]), "song"
+        )
+
+        assert second["success"] is True
+        names = sorted(p.name for p in stems_dir.glob("*.wav"))
+        assert names == ["my_own_notes.wav", "song_drums.wav", "song_vocals.wav"]
+
+    def test_organize_returns_final_paths(self, tmp_path):
+        manager = OutputManager(tmp_path / "out")
+
+        result = manager.organize_stem_files(self._stems(tmp_path, ["bass"]), "song")
+
+        target = result["organized_files"]["bass"]
+        assert target.name == "song_bass.wav"
+        assert target.read_bytes() == b"RIFFbass"
+
+
+class TestMetadata:
+    """Metadata content."""
+
+    SEPARATION = {
+        "audio_file": "/var/tmp/stembler_x/input/Artist - Title.mp3",
+        "model_used": "htdemucs",
+        "device_used": "mps",
+        "success": True,
+        "stems": {"vocals": "/out/song/stems/song_vocals.wav"},
+    }
+
+    def test_metadata_records_original_source_not_temp_file(self):
+        """Regression: source_file pointed at a deleted temp download."""
+        manager = OutputManager("/tmp/output")
+        source_info = {
+            "input_type": "spotify_url",
+            "source": "https://open.spotify.com/track/abc",
+            "track_id": "abc",
+            "matched_title": "Artist - Title",
+            "matched_source": "https://yt.example/x",
+        }
+
+        metadata = manager.generate_metadata(
+            "song", self.SEPARATION, source_info=source_info
+        )
+
+        assert metadata["source"] == "https://open.spotify.com/track/abc"
+        assert metadata["input_type"] == "spotify_url"
+        assert metadata["spotify_track_id"] == "abc"
+        assert metadata["matched_title"] == "Artist - Title"
+        assert metadata["matched_source"] == "https://yt.example/x"
+        assert "stembler_x" not in json.dumps(metadata)
+
+    def test_metadata_without_source_info_uses_audio_file(self):
+        """Callers that pass no source info still get a source."""
+        manager = OutputManager("/tmp/output")
+
+        metadata = manager.generate_metadata("song", self.SEPARATION)
+
+        assert metadata["source"] == self.SEPARATION["audio_file"]
+
+    def test_metadata_includes_processing_settings(self):
+        """Regression: processing_settings was always {}."""
+        manager = OutputManager("/tmp/output")
+        processing_results = {
+            "success": True,
+            "gain_applied": 0.8,
+            "settings": {"sample_rate": 44100, "enable_enhancement": True},
+            "processed_stems": {"vocals": {"metrics": {"peak_db": -0.1}}},
+        }
+
+        metadata = manager.generate_metadata(
+            "song", self.SEPARATION, processing_results
+        )
+
+        assert metadata["processing_applied"] is True
+        assert metadata["processing_settings"]["sample_rate"] == 44100
+        assert metadata["processing_gain"] == 0.8
+        assert metadata["stems"]["vocals"]["metrics"] == {"peak_db": -0.1}
+
+    def test_metadata_without_processing_says_not_applied(self):
+        manager = OutputManager("/tmp/output")
+
+        metadata = manager.generate_metadata("song", self.SEPARATION)
+
+        assert metadata["processing_applied"] is False
+
+    def test_save_metadata_writes_strict_json(self, tmp_path):
+        """Non-finite numbers must not be written as bare Infinity/NaN."""
+        manager = OutputManager(tmp_path)
+
+        result = manager.save_metadata(
+            {"peak_db": float("-inf"), "ok": 1.5, "nested": [float("nan")]}, tmp_path
+        )
+
+        assert result["success"] is True
+        text = (tmp_path / "metadata.json").read_text()
+        assert "Infinity" not in text and "NaN" not in text
+        assert json.loads(text) == {"peak_db": None, "ok": 1.5, "nested": [None]}
+
+    def test_summary_report_handles_silent_stem(self):
+        """A stem with no peak level (silence) renders as N/A."""
+        manager = OutputManager("/tmp/output")
+        processing_results = {
+            "success": True,
+            "processed_stems": {
+                "vocals": {"metrics": {"duration_seconds": 3.0, "peak_db": None}}
+            },
+        }
+
+        report = manager.create_summary_report(
+            "song", self.SEPARATION, processing_results, {}
+        )
+
+        assert "Peak: N/A" in report
+
+    def test_summary_report_shows_source(self):
+        manager = OutputManager("/tmp/output")
+
+        report = manager.create_summary_report(
+            "song",
+            self.SEPARATION,
+            None,
+            {},
+            source_info={"source": "https://example.com/a.mp3"},
+        )
+
+        assert "https://example.com/a.mp3" in report
+        assert "stembler_x" not in report
