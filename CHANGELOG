@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-05
+
+Code review fixes (critical, high and medium findings).
+
+Behaviour changes
+- Enhancement is now opt-in: `--enhance` turns it on, `--no-enhance` is still accepted. By default stems are saved exactly as Demucs separated them
+- `--model`, `--device` and `--timeout` are validated up front (unknown model/device or a timeout below 1 is a usage error)
+- Device auto-detection now uses the Apple Silicon GPU (`mps`) when available (cuda, then mps, then cpu)
+- `metadata.json`: `source_file` is replaced by `source` (the original path or URL) plus `input_type`; Spotify runs also record `spotify_track_id`, `matched_title` and `matched_source`
+
+Audio quality (stem_processor)
+- Stems are no longer downmixed to mono by the enhancement step
+- Replace the "brightening" chain (which cut 100 Hz by 31 dB) with a real high-shelf: about +1.5 dB above 8 kHz, low end untouched
+- Remove per-stem peak normalisation; all stems share one gain (only ever a reduction, to avoid clipping) so they keep their relative levels
+- A silent stem no longer writes `-Infinity` into `metadata.json`
+
+Safety and correctness
+- Working files now live in a private temp directory instead of `<output>/temp`, `temp_stems` and `temp_processed`, which were deleted after every run
+- Direct URL downloads are named after the URL instead of always `downloaded_audio.*` (each download overwrote the last)
+- URL downloads: every redirect hop is checked by the SSRF guard; a single GET replaces up to four HEAD probes, so servers that reject HEAD work; HTML served at an audio URL is rejected; `.wma` is no longer accepted
+- Spotify: `/intl-xx/` share links are accepted; album/playlist links get a clear error; one shared spotdl client fixes "already been initialized" on a second download; the matched recording is shown; the "copyright restrictions" guess is removed from error text
+- A mistyped filename now reports "File not found" instead of "Invalid or unsupported input"
+- Organizing output fails if any stem could not be copied (previously reported success with zero stems); stale stems from an earlier run of the same track are removed
+
+CLI output
+- Demucs progress is shown live; a failure reports the error lines rather than the progress bars
+- Logs go to stderr; routine INFO lines are hidden and errors are printed once; `-v` shows tracebacks for pipeline errors
+
+Tests
+- 68 -> 173 tests, coverage 65% -> 87%; new `tests/test_url_downloader.py` (local HTTP server) and `tests/test_integration.py` (real Demucs, `pytest -m integration`)
+
 ## 2026-10-17
 
 - Upgrade yt-dlp 2026.3.17 -> 2026.8.19 to fix "YT-DLP download error" failures on Spotify downloads

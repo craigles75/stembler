@@ -32,15 +32,16 @@ uv run stem-separator "https://example.com/audio.mp3"     # Process a direct aud
 ## Architecture
 
 The application lives under `src/music_stem_separator/` and is wired together by
-`cli.py:process_track`, which runs the pipeline: input → separate → enhance →
-organize → report, then cleans up temp directories.
+`cli.py:process_track`, which runs the pipeline: input → separate → (optional)
+enhance → organize → report, then removes its private working directory.
 
 - **cli.py** - Click CLI entry point and the `process_track` pipeline orchestrator
 - **input_processor.py** - Detects/validates input type (local file, Spotify URL, direct audio URL) and routes accordingly
-- **separator.py** - Demucs wrapper; shells out to `python -m demucs.separate` (with a timeout) and discovers the stems Demucs actually produced
+- **separator.py** - Demucs wrapper; shells out to `python -m demucs.separate` (with a timeout, live progress, auto-detected device: cuda → mps → cpu) and discovers the stems Demucs actually produced
 - **spotify_handler.py** - Spotify track download via spotdl; also exposes module-level `is_spotify_url` / `extract_track_id` helpers reused by the input processor
-- **url_downloader.py** - Downloads direct audio URLs with an SSRF guard (blocks non-public hosts) and a max-size cap
-- **stem_processor.py** - Audio enhancement, normalization, and fades (brightening is skipped for bass/drums)
+- **url_downloader.py** - Downloads direct audio URLs with an SSRF guard (blocks non-public hosts, re-checked on every redirect hop) and a max-size cap; a single GET decides audio-ness (no HEAD probe)
+- **constants.py** - `SUPPORTED_AUDIO_FORMATS`, the one list of accepted input extensions
+- **stem_processor.py** - Opt-in enhancement (`--enhance`): gentle high-shelf brightening (skipped for bass/drums) and short fades. Audio is channels-first with time on the last axis; stereo is preserved and all stems share one gain so they still sum to the mix
 - **output_manager.py** - Output directory structure, file organization, metadata, and summary report
 
 The console entry point is `stem-separator` (defined in `pyproject.toml`).
@@ -57,7 +58,10 @@ The console entry point is `stem-separator` (defined in `pyproject.toml`).
 
 ## Development Approach
 
-- pytest test suite (currently ~65% coverage; aiming higher)
+- pytest test suite (currently ~87% coverage). Tests prefer real behaviour over mocks:
+  the separator tests swap the Demucs command for a small real subprocess
+  (`_build_command`), the URL downloader tests use a local HTTP server, and
+  `uv run pytest -m integration` runs the real model (excluded by default)
 - Modular design for easy extension and model swapping
 - Supports multiple Demucs models, including those with non-standard stem counts
   (e.g. `htdemucs_6s` produces 6 stems) — stems are discovered dynamically rather
@@ -68,14 +72,20 @@ The console entry point is `stem-separator` (defined in `pyproject.toml`).
 ## Output Structure
 
 Stems are written to `output/<track_name>/stems/` as individual WAV files (one per
-separated stem), with a `metadata.json` in the track directory. Intermediate working
-directories (`temp`, `temp_stems`, `temp_processed`) are created during a run and
-removed afterward.
+separated stem), with a `metadata.json` in the track directory. Intermediate files
+live in a private `tempfile.mkdtemp` directory outside the output directory and are
+removed afterward; never use fixed-name working directories inside the output
+directory (they used to be `rmtree`d, which could delete a user's own folder).
 
 ## Notes for Future Changes
 
 - Spotify credentials are read lazily at download time from `SPOTIFY_CLIENT_ID` /
   `SPOTIFY_CLIENT_SECRET` (auto-loaded from `.env`); never commit `.env`.
+- Enhancement is off by default. Do not reintroduce per-stem peak normalisation or
+  mono loading (`librosa.load` defaults to mono): both silently degraded every
+  output until December 2026.
+- spotdl's Spotify client is a process-wide singleton; `SpotifyHandler` shares one
+  `Spotdl` instance and repoints its output template per download.
 - `URLDownloader` intentionally blocks private/loopback/link-local hosts. Pass
   `allow_private_hosts=True` only for trusted/local testing.
 - Spotify downloads go through spotdl → yt-dlp (YouTube Music / YouTube). The

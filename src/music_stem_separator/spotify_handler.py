@@ -4,7 +4,7 @@ import os
 import re
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 try:
     from spotdl import Spotdl
@@ -14,32 +14,64 @@ except ImportError as e:
 
 logger = logging.getLogger(__name__)
 
-# Canonical Spotify track URL/URI patterns, shared by the handler and the
-# input processor so the matching rules live in exactly one place.
-SPOTIFY_URL_PATTERNS = [
-    r"https://open\.spotify\.com/track/[a-zA-Z0-9]+",
-    r"spotify:track:[a-zA-Z0-9]+",
-]
+# Spotify links come as web URLs (optionally with a locale prefix such as
+# /intl-de/ on share links) or as spotify: URIs. These two patterns are the
+# single source of truth for recognising them; group 1 is the link type
+# (track, album, playlist, ...) and group 2 the ID.
+_SPOTIFY_URL_RE = re.compile(
+    r"https?://open\.spotify\.com/(?:intl-[A-Za-z-]+/)?([a-z]+)/([A-Za-z0-9]+)"
+)
+_SPOTIFY_URI_RE = re.compile(r"spotify:([a-z]+):([A-Za-z0-9]+)")
+
+
+def _parse_spotify_link(url: str) -> Optional[Tuple[str, str]]:
+    """Return (link type, ID) for a Spotify URL or URI, or None."""
+    if not url or not isinstance(url, str):
+        return None
+    url = url.strip()
+    match = _SPOTIFY_URL_RE.match(url) or _SPOTIFY_URI_RE.match(url)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def spotify_link_type(url: str) -> Optional[str]:
+    """
+    Classify a Spotify link.
+
+    Args:
+        url: Candidate Spotify URL or URI
+
+    Returns:
+        'track', 'album', 'playlist', etc., or None if not a Spotify link
+    """
+    parsed = _parse_spotify_link(url)
+    return parsed[0] if parsed else None
 
 
 def is_spotify_url(url: str) -> bool:
     """Return True if ``url`` is a valid Spotify track URL or URI."""
-    if not url or not isinstance(url, str):
-        return False
-    return any(re.match(pattern, url.strip()) for pattern in SPOTIFY_URL_PATTERNS)
+    return spotify_link_type(url) == "track"
 
 
 def extract_track_id(url: str) -> Optional[str]:
     """Extract the Spotify track ID from a URL or URI, or None if absent."""
-    if not is_spotify_url(url):
+    parsed = _parse_spotify_link(url)
+    if not parsed or parsed[0] != "track":
         return None
+    return parsed[1]
 
-    url = url.strip()
-    if url.startswith("spotify:track:"):
-        return url.split(":")[-1]
 
-    match = re.search(r"/track/([a-zA-Z0-9]+)", url)
-    return match.group(1) if match else None
+def canonical_track_url(url: str) -> Optional[str]:
+    """
+    Normalise any accepted track link to https://open.spotify.com/track/<id>.
+
+    Args:
+        url: Spotify track URL or URI
+
+    Returns:
+        Canonical track URL, or None if ``url`` is not a track link
+    """
+    track_id = extract_track_id(url)
+    return f"https://open.spotify.com/track/{track_id}" if track_id else None
 
 
 class SpotifyHandler:
@@ -56,6 +88,13 @@ class SpotifyHandler:
     # Override with the STEMBLER_AUDIO_PROVIDERS env var (comma-separated), e.g.
     # "youtube-music,youtube,soundcloud".
     DEFAULT_AUDIO_PROVIDERS = ["youtube-music", "youtube"]
+
+    # spotdl's Spotify client is a process-wide singleton that raises if it is
+    # initialised twice, so one Spotdl instance is created on first use and
+    # shared by every handler. Its format, bitrate and providers are therefore
+    # fixed by whichever handler downloads first; only the output location
+    # changes per download.
+    _shared_client: Optional["Spotdl"] = None
 
     def __init__(self, output_format: str = "mp3", quality: str = "auto"):
         """
@@ -85,7 +124,39 @@ class SpotifyHandler:
                 return providers
         return list(cls.DEFAULT_AUDIO_PROVIDERS)
 
-    def _get_credentials(self) -> tuple:
+    def _get_client(self, output_template: str) -> "Spotdl":
+        """
+        Get the shared spotdl client, pointed at ``output_template``.
+
+        Args:
+            output_template: spotdl output path template for this download
+
+        Returns:
+            The shared Spotdl instance
+        """
+        cls = type(self)
+        if cls._shared_client is None:
+            client_id, client_secret = self._get_credentials()
+            # filter_results is disabled because YouTube API changes have made
+            # spotdl's strict filtering too aggressive.
+            cls._shared_client = Spotdl(
+                client_id=client_id,
+                client_secret=client_secret,
+                downloader_settings={
+                    "audio_providers": self.audio_providers,
+                    "output": output_template,
+                    "format": self.output_format,
+                    "bitrate": self.quality,
+                    "filter_results": False,
+                },
+            )
+
+        # The downloader reads its output template at download time, so it can
+        # be repointed for each call.
+        cls._shared_client.downloader.settings["output"] = output_template
+        return cls._shared_client
+
+    def _get_credentials(self) -> Tuple[str, str]:
         """
         Read Spotify credentials from the environment.
 
@@ -145,56 +216,48 @@ class SpotifyHandler:
         Returns:
             Dictionary with download results and metadata
         """
+        track_id = None
         try:
-            if not self.is_spotify_url(spotify_url):
-                raise ValueError(f"Invalid Spotify URL: {spotify_url}")
-
             track_id = self.extract_track_id(spotify_url)
             if not track_id:
-                raise ValueError(f"Could not extract track ID from: {spotify_url}")
+                raise ValueError(f"Invalid Spotify URL: {spotify_url}")
 
             output_dir = Path(output_dir)
             output_dir.mkdir(parents=True, exist_ok=True)
 
-            client_id, client_secret = self._get_credentials()
+            spotdl = self._get_client(
+                str(output_dir / "{artists} - {title}.{output-ext}")
+            )
 
             logger.info(f"Downloading Spotify track: {track_id}")
 
-            # Initialize spotdl with credentials and settings.
-            # filter_results is disabled because YouTube API changes have made
-            # spotdl's strict filtering too aggressive.
-            downloader_settings = {
-                "audio_providers": self.audio_providers,
-                "output": str(output_dir / "{artists} - {title}.{output-ext}"),
-                "format": self.output_format,
-                "bitrate": self.quality,
-                "filter_results": False,
-            }
-            spotdl = Spotdl(
-                client_id=client_id,
-                client_secret=client_secret,
-                downloader_settings=downloader_settings,
-            )
-
-            # Download the track
-            songs = spotdl.search([spotify_url])
+            # Hand spotdl the canonical URL (no locale prefix or query string).
+            songs = spotdl.search([canonical_track_url(spotify_url)])
             if not songs:
                 raise Exception("No songs found for the given URL")
 
-            song = songs[0]
-            song, downloaded_file = spotdl.download(song)
+            song, downloaded_file = spotdl.download(songs[0])
 
             if not downloaded_file or not os.path.exists(downloaded_file):
                 raise Exception(f"Download failed or file not found: {downloaded_file}")
+
+            # The audio comes from whatever the provider search matched, which
+            # is not guaranteed to be the same recording. Report the match so a
+            # wrong one (live version, cover, remaster) is visible.
+            matched_title = getattr(song, "display_name", None)
+            matched_source = getattr(song, "download_url", None)
+            logger.info(f"Matched '{matched_title}' from {matched_source}")
 
             return {
                 "success": True,
                 "spotify_url": spotify_url,
                 "track_id": track_id,
-                "file_path": downloaded_file,
+                "file_path": str(downloaded_file),
                 "output_dir": str(output_dir),
                 "format": self.output_format,
                 "quality": self.quality,
+                "matched_title": matched_title,
+                "matched_source": matched_source,
             }
 
         except Exception as e:
@@ -202,10 +265,11 @@ class SpotifyHandler:
             if (
                 "No results found" in error_msg
                 or "Requested format is not available" in error_msg
-            ):
+            ) and track_id:
                 error_msg = (
-                    f"Song with track ID '{track_id}' is not available for download due to copyright restrictions "
-                    "or is blocked on all audio platforms. Try a different song or use a local MP3 file instead."
+                    f"No downloadable match was found for track '{track_id}' on "
+                    f"{', '.join(self.audio_providers)} ({error_msg}). "
+                    "Try a different song or use a local audio file instead."
                 )
             logger.error(f"Spotify download failed: {error_msg}")
             return {"success": False, "spotify_url": spotify_url, "error": error_msg}

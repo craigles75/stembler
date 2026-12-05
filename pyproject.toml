@@ -36,6 +36,19 @@ dev = [
 [project.scripts]
 stem-separator = "music_stem_separator.cli:main"
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Integration tests run the real Demucs model (slow; downloads the model
+# weights on first use). Run them with: uv run pytest -m integration
+addopts = "-m 'not integration'"
+markers = [
+    "integration: runs the real Demucs model end-to-end (slow)",
+]
+filterwarnings = [
+    # audioread (pulled in by librosa) imports stdlib modules deprecated in 3.12.
+    "ignore::DeprecationWarning:audioread.*",
+]
+
 [build-system]
 requires = ["uv_build>=0.8.5,<0.9.0"]
 build-backend = "uv_build"
