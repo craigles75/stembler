@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-09 (drop Intel macOS)
+
+- Drop Intel macOS support. The newest PyTorch built for it is 2.2.2, which has security advisories that can't be fixed (16 open Dependabot alerts, including 2 critical). torch is now `>=2.13.0` on every platform, and `[tool.uv] environments` keeps Intel macOS out of the lockfile. Other platforms keep the same versions; the lockfile only loses the Intel-only copies of torch, numpy, huggingface-hub, click, httpx2, httpcore2 and truststore
+
 ## 2026-12-05 (dependency updates)
 
 - Upgrade the torch stack: torch 2.8.0 -> 2.15.0 (2.2.2 on Intel macOS, the last torch built for it), demucs 4.0.1 -> 4.1.0, and drop the direct torchaudio dependency. demucs 4.0.1 cannot save audio with torchaudio >= 2.9, so the Dependabot torch bump (#5) breaks every separation on its own; demucs 4.1.0 no longer needs torchaudio
