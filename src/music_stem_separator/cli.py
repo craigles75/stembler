@@ -1,23 +1,64 @@
 """Command-line interface for the music stem separator."""
 
 import logging
-import shutil
 import sys
-import tempfile
 import traceback
-from pathlib import Path
 from typing import Optional
 
 import click
 from dotenv import load_dotenv
 
 from . import __version__
-from .input_processor import InputProcessor
+from .pipeline import (
+    STAGE_ENHANCEMENT,
+    STAGE_INPUT,
+    STAGE_OUTPUT,
+    STAGE_SEPARATION,
+    STATUS_STARTED,
+    STATUS_WARNING,
+    ProgressEvent,
+    process_track,
+)
 from .separator import StemSeparator
-from .stem_processor import StemProcessor
-from .output_manager import OutputManager
 
 _LOG_HANDLER_NAME = "stem-separator-console"
+
+# How each pipeline stage's progress messages are decorated on the console.
+_STAGE_ICONS = {
+    STAGE_INPUT: "🔍",
+    STAGE_SEPARATION: "🤖",
+    STAGE_ENHANCEMENT: "🎛️ ",
+    STAGE_OUTPUT: "📁",
+}
+_DONE_ICON = "✅"
+_WARNING_ICON = "⚠️ "
+
+
+def echo_progress(event: ProgressEvent) -> None:
+    """
+    Print a pipeline progress event to the console.
+
+    Args:
+        event: The event to show
+    """
+    if event.status == STATUS_WARNING:
+        icon = _WARNING_ICON
+    elif event.status == STATUS_STARTED:
+        icon = _STAGE_ICONS.get(event.stage, "•")
+    else:
+        icon = _DONE_ICON
+    click.echo(f"{icon} {event.message}")
+
+
+def echo_separation_output(text: str) -> None:
+    """
+    Show Demucs' progress bar on stderr as it is produced.
+
+    Args:
+        text: A chunk of Demucs' raw progress output
+    """
+    sys.stderr.write(text)
+    sys.stderr.flush()
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -134,7 +175,8 @@ def main(
             device=device,
             enable_enhancement=enhance,
             timeout=timeout,
-            verbose=verbose,
+            on_progress=echo_progress,
+            on_separation_output=echo_separation_output,
         )
 
         if result["success"]:
@@ -161,183 +203,6 @@ def main(
         if verbose:
             click.echo(traceback.format_exc(), err=True)
         sys.exit(1)
-
-
-def process_track(
-    input_path: str,
-    output_dir: str,
-    model_name: str = "htdemucs",
-    device: Optional[str] = None,
-    enable_enhancement: bool = False,
-    timeout: int = StemSeparator.DEFAULT_TIMEOUT_SECONDS,
-    verbose: bool = False,
-) -> dict:
-    """
-    Process a single track through the complete stem separation pipeline.
-
-    Args:
-        input_path: Input file path, Spotify track link or audio URL
-        output_dir: Output directory
-        model_name: Demucs model name
-        device: Device to use for processing (None to auto-detect)
-        enable_enhancement: Whether to apply audio enhancement (off by
-            default: stems are saved exactly as separated)
-        timeout: Max seconds to allow the separation step to run
-        verbose: Enable verbose logging
-
-    Returns:
-        Processing result dictionary
-    """
-    logger = logging.getLogger(__name__)
-
-    # Intermediate files (downloaded input, raw stems, enhanced stems) live in
-    # a private, uniquely named directory that is removed in the finally block
-    # below. It is deliberately not inside output_dir: deleting fixed names
-    # there could destroy a user's own folder, and two runs would collide.
-    work_dir = Path(tempfile.mkdtemp(prefix="stem_separator_"))
-    input_dir = work_dir / "input"
-    stems_dir = work_dir / "stems"
-    processed_dir = work_dir / "processed"
-
-    try:
-        # Step 1: Process input
-        click.echo("🔍 Processing input...")
-        input_processor = InputProcessor()
-        input_result = input_processor.process_input(
-            input_path, temp_dir=str(input_dir)
-        )
-
-        if not input_result["success"]:
-            return {
-                "success": False,
-                "error": f"Input processing failed: {input_result.get('error', 'Unknown error')}",
-            }
-
-        audio_file = input_result["audio_file"]
-        input_type = input_result["input_type"]
-
-        click.echo(f"✅ Input processed: {input_type}")
-        if input_result.get("matched_title"):
-            # Spotify audio comes from a provider search; show what matched so
-            # a wrong recording (live version, cover) is not silent.
-            click.echo(
-                f"   Matched: {input_result['matched_title']} "
-                f"({input_result.get('matched_source') or 'unknown source'})"
-            )
-        if verbose:
-            click.echo(f"   Audio file: {audio_file}")
-
-        # Step 2: Separate stems
-        separator = StemSeparator(
-            model_name=model_name, device=device, timeout=timeout, show_progress=True
-        )
-        click.echo(f"🤖 Separating stems using {model_name} on {separator.device}...")
-        separation_result = separator.separate_stems(audio_file, str(stems_dir))
-
-        if not separation_result["success"]:
-            return {
-                "success": False,
-                "error": f"Stem separation failed: {separation_result.get('error', 'Unknown error')}",
-            }
-
-        click.echo("✅ Stem separation completed")
-        if verbose:
-            stems = separation_result.get("stems", {})
-            click.echo(f"   Separated {len(stems)} stems: {list(stems.keys())}")
-
-        # Step 3: Process stems (enhancement)
-        processing_results = None
-        if enable_enhancement:
-            click.echo("🎛️  Enhancing audio quality...")
-            stem_processor = StemProcessor(enable_enhancement=True)
-            processing_results = stem_processor.process_stem_files(
-                separation_result["stems"], str(processed_dir)
-            )
-
-            if processing_results["success"]:
-                click.echo("✅ Audio enhancement completed")
-                # Update stem paths to processed versions
-                for stem_name, result in processing_results["processed_stems"].items():
-                    separation_result["stems"][stem_name] = result["output_file"]
-            else:
-                reasons = "; ".join(
-                    f"{stem}: {failure.get('error', 'unknown error')}"
-                    for stem, failure in processing_results.get(
-                        "failed_stems", {}
-                    ).items()
-                )
-                click.echo(
-                    "⚠️  Audio enhancement failed, using original stems"
-                    + (f" ({reasons})" if reasons else "")
-                )
-
-        # Step 4: Organize output
-        click.echo("📁 Organizing output files...")
-        track_name = Path(audio_file).stem
-        output_manager = OutputManager(output_dir)
-
-        organization_result = output_manager.organize_stem_files(
-            separation_result["stems"], track_name
-        )
-
-        if not organization_result["success"]:
-            return {
-                "success": False,
-                "error": f"Output organization failed: {organization_result.get('error', 'Unknown error')}",
-            }
-
-        # Point downstream reporting at the final organized files rather than the
-        # soon-to-be-deleted temp copies.
-        if organization_result.get("organized_files"):
-            separation_result["stems"] = organization_result["organized_files"]
-
-        # Step 5: Generate metadata and reports
-        metadata = output_manager.generate_metadata(
-            track_name, separation_result, processing_results, source_info=input_result
-        )
-
-        output_structure = organization_result["output_structure"]
-        metadata_result = output_manager.save_metadata(
-            metadata, output_structure["track_dir"]
-        )
-
-        summary_report = output_manager.create_summary_report(
-            track_name,
-            separation_result,
-            processing_results,
-            output_structure,
-            source_info=input_result,
-        )
-
-        output_summary = output_manager.get_output_summary(output_structure)
-
-        return {
-            "success": True,
-            "track_name": track_name,
-            "input_type": input_type,
-            "stems_separated": list(separation_result["stems"].keys()),
-            "enhancement_applied": bool(
-                enable_enhancement
-                and processing_results
-                and processing_results["success"]
-            ),
-            "output_structure": output_structure,
-            "metadata_saved": metadata_result["success"] if metadata_result else False,
-            "summary_report": summary_report,
-            "output_summary": output_summary,
-        }
-
-    except Exception as e:
-        logger.error(f"Processing failed: {e}")
-        if verbose:
-            click.echo(traceback.format_exc(), err=True)
-        return {"success": False, "error": str(e)}
-
-    finally:
-        # Always remove the working directory, regardless of success or failure.
-        if verbose:
-            click.echo("🧹 Cleaning up temporary files...")
-        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
