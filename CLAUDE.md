@@ -84,6 +84,14 @@ directory (they used to be `rmtree`d, which could delete a user's own folder).
 - Enhancement is off by default. Do not reintroduce per-stem peak normalisation or
   mono loading (`librosa.load` defaults to mono): both silently degraded every
   output until December 2026.
+- Demucs must stay >= 4.1.0: 4.0.1 saves audio through torchaudio, which needs
+  torchcodec from torchaudio 2.9 on and fails without it. Only
+  `uv run pytest -m integration` catches that kind of break, so run it after any
+  torch/demucs/numpy bump. torch is split by platform in `pyproject.toml` because
+  Demucs caps it below 2.3 on Intel macOS.
+- spotdl >= 4.6 defaults to an unofficial Spotify client; `SpotifyHandler` passes
+  `use_official_api=True` to keep using the official Web API with the user's
+  credentials.
 - spotdl's Spotify client is a process-wide singleton; `SpotifyHandler` shares one
   `Spotdl` instance and repoints its output template per download.
 - `URLDownloader` intentionally blocks private/loopback/link-local hosts. Pass

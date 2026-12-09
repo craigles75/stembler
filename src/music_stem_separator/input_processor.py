@@ -16,7 +16,6 @@ from .spotify_handler import (
 )
 from .url_downloader import ALLOWED_SCHEMES, URLDownloader
 
-
 logger = logging.getLogger(__name__)
 
 

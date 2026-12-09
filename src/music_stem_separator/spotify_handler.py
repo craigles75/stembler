@@ -139,9 +139,12 @@ class SpotifyHandler:
             client_id, client_secret = self._get_credentials()
             # filter_results is disabled because YouTube API changes have made
             # spotdl's strict filtering too aggressive.
+            # spotdl 4.6+ defaults to an unofficial Spotify client that ignores
+            # these credentials; ask for the official Web API explicitly.
             cls._shared_client = Spotdl(
                 client_id=client_id,
                 client_secret=client_secret,
+                use_official_api=True,
                 downloader_settings={
                     "audio_providers": self.audio_providers,
                     "output": output_template,

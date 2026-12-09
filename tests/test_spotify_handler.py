@@ -150,6 +150,24 @@ class TestSpotifyHandler:
         assert result["matched_source"] == "https://yt.example/x"
 
     @patch("music_stem_separator.spotify_handler.Spotdl")
+    def test_download_track_uses_official_spotify_api(
+        self, mock_spotdl_class, tmp_path, credentials
+    ):
+        """spotdl 4.6 defaults to an unofficial Spotify client that ignores
+        the configured credentials; the handler must ask for the official
+        Web API so the user's own credentials are what is used."""
+        downloaded = tmp_path / "song.mp3"
+        downloaded.write_bytes(b"audio")
+        _fake_spotdl(mock_spotdl_class, downloaded)
+
+        SpotifyHandler().download_track(TRACK_URL, str(tmp_path))
+
+        kwargs = mock_spotdl_class.call_args.kwargs
+        assert kwargs["use_official_api"] is True
+        assert kwargs["client_id"] == "test_id"
+        assert kwargs["client_secret"] == "test_secret"
+
+    @patch("music_stem_separator.spotify_handler.Spotdl")
     def test_download_track_sends_canonical_url(
         self, mock_spotdl_class, tmp_path, credentials
     ):
