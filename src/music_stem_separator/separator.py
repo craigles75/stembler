@@ -8,7 +8,7 @@ import sys
 import threading
 from collections import deque
 from pathlib import Path
-from typing import Deque, Dict, List, Optional, Tuple, Union
+from typing import Callable, Deque, Dict, List, Optional, Tuple, Union
 
 try:
     import torch
@@ -49,7 +49,7 @@ class StemSeparator:
         model_name: str = "htdemucs",
         device: Optional[str] = None,
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
-        show_progress: bool = False,
+        output_callback: Optional[Callable[[str], None]] = None,
     ):
         """
         Initialize the stem separator.
@@ -59,12 +59,15 @@ class StemSeparator:
             device: Device to run on ('cpu', 'cuda', 'mps'), or None to
                 auto-detect
             timeout: Max seconds to allow the Demucs subprocess to run
-            show_progress: Forward Demucs' progress bar to the terminal
+            output_callback: Optional callable receiving Demucs' progress
+                output (raw tqdm text) as it is produced. Nothing is
+                written to the terminal; a CLI can pass a function that
+                writes to stderr.
         """
         self.model_name = model_name
         self.device = device or self.detect_device()
         self.timeout = timeout
-        self.show_progress = show_progress
+        self.output_callback = output_callback
         self.supported_formats = self.SUPPORTED_FORMATS
 
         logger.info(
@@ -124,10 +127,10 @@ class StemSeparator:
 
     def _run_demucs(self, cmd: List[str]) -> Tuple[int, str]:
         """
-        Run Demucs, optionally showing its progress, with a timeout.
+        Run Demucs, optionally forwarding its progress, with a timeout.
 
         Demucs reports progress and errors on stderr. It is read as it is
-        produced so the progress bar can be shown live; the tail is kept so a
+        produced so the progress can be forwarded live; the tail is kept so a
         failure can be reported.
 
         Args:
@@ -149,12 +152,22 @@ class StemSeparator:
         )
 
         def pump_stderr() -> None:
+            forward = self.output_callback
             for chunk in iter(lambda: process.stderr.read1(4096), b""):
                 text = chunk.decode("utf-8", errors="replace")
                 tail.append(text)
-                if self.show_progress:
-                    sys.stderr.write(text)
-                    sys.stderr.flush()
+                if forward is not None:
+                    try:
+                        forward(text)
+                    except Exception:
+                        # Keep draining stderr: if this thread died, Demucs
+                        # would block on a full pipe until the timeout.
+                        logger.warning(
+                            "Progress callback failed; no further progress "
+                            "will be forwarded",
+                            exc_info=True,
+                        )
+                        forward = None
 
         reader = threading.Thread(target=pump_stderr, daemon=True)
         reader.start()

@@ -93,6 +93,41 @@ uv run stem-separator song.flac
 uv run stem-separator song.m4a
 ```
 
+### Using it from another Python program
+
+Install the package into the other project (for example
+`uv add --editable ../stembler`), then call the pipeline directly:
+
+```python
+from music_stem_separator import process_track
+
+def show(event):
+    # event.stage: "input" | "separation" | "enhancement" | "output"
+    # event.status: "started" | "completed" | "warning"
+    print(f"[{event.stage}] {event.message}")
+
+result = process_track(
+    "song.mp3",
+    "./output",
+    model_name="htdemucs",
+    enable_enhancement=False,
+    on_progress=show,                  # optional
+    on_separation_output=None,         # optional: Demucs' raw progress text
+)
+
+if result["success"]:
+    print(result["output_structure"]["stems_dir"], result["stems_separated"])
+else:
+    print("Failed:", result["error"])
+```
+
+The library never prints to stdout or stderr: follow a run through the
+callbacks or the `music_stem_separator` logger. Failures are returned in the
+result, not raised. Spotify input reads `SPOTIFY_CLIENT_ID` /
+`SPOTIFY_CLIENT_SECRET` from the environment; unlike the CLI, the library
+does not load a `.env` file. `import music_stem_separator` is cheap; the heavy
+dependencies load on first use of `process_track`.
+
 ## 📖 Detailed Usage
 
 ### Command Line Options
@@ -189,8 +224,9 @@ uv run ruff check src/ tests/
 ```
 stembler/
 ├── src/music_stem_separator/
-│   ├── __init__.py
-│   ├── cli.py              # Command-line interface
+│   ├── __init__.py         # Public API (lazy exports)
+│   ├── pipeline.py         # process_track: the pipeline, for the CLI and other programs
+│   ├── cli.py              # Command-line interface (thin wrapper over pipeline.py)
 │   ├── input_processor.py  # Input validation & routing
 │   ├── separator.py        # Core Demucs wrapper
 │   ├── spotify_handler.py  # Spotify download functionality

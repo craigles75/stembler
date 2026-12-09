@@ -32,12 +32,20 @@ uv run stem-separator "https://example.com/audio.mp3"     # Process a direct aud
 ## Architecture
 
 The application lives under `src/music_stem_separator/` and is wired together by
-`cli.py:process_track`, which runs the pipeline: input → separate → (optional)
+`pipeline.py:process_track`, which runs the pipeline: input → separate → (optional)
 enhance → organize → report, then removes its private working directory.
 
-- **cli.py** - Click CLI entry point and the `process_track` pipeline orchestrator
+It is both a CLI and a library. `process_track` is the public entry point for
+other Python programs (re-exported from the package `__init__`, which loads its
+exports lazily so `import music_stem_separator` stays cheap). Library code must
+never print, call `click`, exit, or load `.env`: report progress through the
+`on_progress` (`ProgressEvent`) / `on_separation_output` callbacks and logging,
+and let `cli.py` decide what to show.
+
+- **pipeline.py** - `process_track` orchestrator, `ProgressEvent` and stage/status constants
+- **cli.py** - Click CLI entry point: a thin wrapper that loads `.env`, sets up logging, and prints `process_track`'s progress events and result
 - **input_processor.py** - Detects/validates input type (local file, Spotify URL, direct audio URL) and routes accordingly
-- **separator.py** - Demucs wrapper; shells out to `python -m demucs.separate` (with a timeout, live progress, auto-detected device: cuda → mps → cpu) and discovers the stems Demucs actually produced
+- **separator.py** - Demucs wrapper; shells out to `python -m demucs.separate` (with a timeout, progress forwarded to an optional `output_callback`, auto-detected device: cuda → mps → cpu) and discovers the stems Demucs actually produced
 - **spotify_handler.py** - Spotify track download via spotdl; also exposes module-level `is_spotify_url` / `extract_track_id` helpers reused by the input processor
 - **url_downloader.py** - Downloads direct audio URLs with an SSRF guard (blocks non-public hosts, re-checked on every redirect hop) and a max-size cap; a single GET decides audio-ness (no HEAD probe)
 - **constants.py** - `SUPPORTED_AUDIO_FORMATS`, the one list of accepted input extensions

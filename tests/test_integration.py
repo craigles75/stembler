@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from music_stem_separator.cli import process_track
+from music_stem_separator import process_track
 
 pytestmark = pytest.mark.integration
 
