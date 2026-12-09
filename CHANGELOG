@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-09 (usable as a library)
+
+- New `music_stem_separator.pipeline` module holds `process_track`, moved out of `cli.py`. It never prints: progress goes to an optional `on_progress` callback (receives a `ProgressEvent` with `stage`, `status` and `message`) and to the `music_stem_separator` loggers. Demucs' raw progress output goes to an optional `on_separation_output` callback
+- Public API: `from music_stem_separator import process_track, ProgressEvent, StemSeparator, ...`. Exports load lazily, so `import music_stem_separator` takes milliseconds instead of about 2 s. Added a `py.typed` marker
+- `cli.py` is now a thin wrapper: it loads `.env`, sets up logging, prints progress events and the result. Console output is unchanged, except that with `--verbose` the audio file path, stem list and failure traceback now appear in the verbose log on stderr rather than on stdout
+- `process_track` no longer takes `verbose`; it is a CLI concern
+- `StemSeparator(show_progress=True)` is replaced by `StemSeparator(output_callback=...)`. If the callback raises, Demucs' output is still drained, so the run cannot stall on a full pipe
+- Tests: pipeline tests moved to `tests/test_pipeline.py` with shared fixtures in `tests/conftest.py`; new tests cover progress events, the library writing nothing to the terminal, callback failures and the public API
+
 ## 2026-12-05 (dependency updates)
 
 - Upgrade the torch stack: torch 2.8.0 -> 2.15.0 (2.2.2 on Intel macOS, the last torch built for it), demucs 4.0.1 -> 4.1.0, and drop the direct torchaudio dependency. demucs 4.0.1 cannot save audio with torchaudio >= 2.9, so the Dependabot torch bump (#5) breaks every separation on its own; demucs 4.1.0 no longer needs torchaudio

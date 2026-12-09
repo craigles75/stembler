@@ -155,11 +155,12 @@ class TestStemSeparator:
         assert "timed out after 1s" in result["error"]
         assert time.monotonic() - started < 15
 
-    def test_separate_stems_shows_progress_when_enabled(
+    def test_separate_stems_forwards_progress_to_callback(
         self, audio_file, tmp_path, monkeypatch, capsys
     ):
-        """With show_progress, Demucs' progress output reaches the terminal."""
-        separator = StemSeparator(device="cpu", show_progress=True)
+        """Demucs' progress output goes to the callback, not the terminal."""
+        chunks = []
+        separator = StemSeparator(device="cpu", output_callback=chunks.append)
         output_dir = tmp_path / "output"
         _fake_demucs(
             separator, monkeypatch, _write_stems_script(output_dir, "test", ["drums"])
@@ -168,12 +169,13 @@ class TestStemSeparator:
         result = separator.separate_stems(str(audio_file), str(output_dir))
 
         assert result["success"] is True
-        assert "100%|" in capsys.readouterr().err
+        assert "100%|" in "".join(chunks)
+        assert capsys.readouterr().err == ""
 
     def test_separate_stems_hides_progress_by_default(
         self, audio_file, tmp_path, monkeypatch, capsys
     ):
-        """Without show_progress nothing is written to the terminal."""
+        """Without a callback nothing is written to the terminal."""
         separator = StemSeparator(device="cpu")
         output_dir = tmp_path / "output"
         _fake_demucs(
@@ -183,6 +185,29 @@ class TestStemSeparator:
         separator.separate_stems(str(audio_file), str(output_dir))
 
         assert capsys.readouterr().err == ""
+
+    def test_failing_callback_does_not_stall_demucs(
+        self, audio_file, tmp_path, monkeypatch
+    ):
+        """If the callback raises, stderr is still drained so Demucs can't
+        block on a full pipe; the run completes and the error is logged."""
+
+        def explode(text):
+            raise ValueError("host bug")
+
+        separator = StemSeparator(device="cpu", timeout=20, output_callback=explode)
+        output_dir = tmp_path / "output"
+        script = (
+            "import sys\n"
+            # Far more than a pipe buffer (64 KiB) of progress output.
+            "for _ in range(5000): sys.stderr.write('x' * 100 + '\\r')\n"
+            + _write_stems_script(output_dir, "test", ["drums"])
+        )
+        _fake_demucs(separator, monkeypatch, script)
+
+        result = separator.separate_stems(str(audio_file), str(output_dir))
+
+        assert result["success"] is True, result.get("error")
 
     def test_separate_stems_missing_file(self, tmp_path):
         """A missing input file is reported, not raised."""
