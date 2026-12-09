@@ -18,6 +18,8 @@ AI-powered music stem separation tool that extracts drums, bass, vocals, and oth
 
 ## 🚀 Quick Start
 
+Runs on macOS (Apple Silicon), Linux and Windows. Intel Macs are not supported.
+
 ### Installation
 
 ```bash
@@ -188,6 +190,9 @@ output/
 ### Prerequisites
 
 - Python 3.12+
+- macOS on Apple Silicon, Linux or Windows. Intel Macs are not supported:
+  PyTorch stopped publishing builds for them at 2.2.2, which has unfixable
+  security advisories
 - UV package manager (recommended) or pip
 - CUDA-compatible GPU (optional, for faster processing)
 

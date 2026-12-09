@@ -95,8 +95,11 @@ directory (they used to be `rmtree`d, which could delete a user's own folder).
 - Demucs must stay >= 4.1.0: 4.0.1 saves audio through torchaudio, which needs
   torchcodec from torchaudio 2.9 on and fails without it. Only
   `uv run pytest -m integration` catches that kind of break, so run it after any
-  torch/demucs/numpy bump. torch is split by platform in `pyproject.toml` because
-  Demucs caps it below 2.3 on Intel macOS.
+  torch/demucs/numpy bump.
+- Intel macOS is not supported (dropped December 2026): the newest torch built
+  for it is 2.2.2, which has unfixable security advisories. `[tool.uv]
+  environments` in `pyproject.toml` keeps it out of the lockfile; don't add a
+  platform-specific torch range back.
 - spotdl >= 4.6 defaults to an unofficial Spotify client; `SpotifyHandler` passes
   `use_official_api=True` to keep using the official Web API with the user's
   credentials.

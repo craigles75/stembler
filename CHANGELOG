@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-09 (drop Intel macOS)
+
+- Drop Intel macOS support. The newest PyTorch built for it is 2.2.2, which has security advisories that can't be fixed (20 open Dependabot alerts: 2 critical, 2 high, 6 moderate, 10 low). torch is now `>=2.13.0` on every platform, and `[tool.uv] environments` keeps Intel macOS out of the lockfile. Other platforms keep the same versions; the lockfile only loses the Intel-only copies of torch, numpy, huggingface-hub, click, httpx2, httpcore2 and truststore
 ## 2026-12-09 (usable as a library)
 
 - New `music_stem_separator.pipeline` module holds `process_track`, moved out of `cli.py`. It never prints: progress goes to an optional `on_progress` callback (receives a `ProgressEvent` with `stage`, `status` and `message`) and to the `music_stem_separator` loggers. Demucs' raw progress output goes to an optional `on_separation_output` callback
